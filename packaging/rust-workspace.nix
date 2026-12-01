@@ -34,6 +34,8 @@ let
       ../subprojects/hydra-queue-runner/examples
       ../subprojects/hydra-builder/Cargo.toml
       ../subprojects/hydra-builder/src
+      ../subprojects/hydra-lite/Cargo.toml
+      ../subprojects/hydra-lite/src
       ../subprojects/hydra-evaluator/Cargo.toml
       ../subprojects/hydra-evaluator/src
       ../subprojects/hydra-ws/Cargo.toml
@@ -168,6 +170,14 @@ in
   hydra-queue-runner = mkCrate {
     pname = "hydra-queue-runner";
     meta.description = "Hydra queue runner (Rust)";
+  };
+
+  # Unwrapped: see `subprojects/hydra-lite/package.nix` for the version that
+  # carries `postgresql`, `nix`, `nix-eval-jobs`, and the two binaries above
+  # on its `PATH`.
+  hydra-lite = mkCrate {
+    pname = "hydra-lite";
+    meta.description = "Ephemeral, CI-managed Hydra: a local queue runner and database for one batch of builds (Rust, unwrapped)";
   };
 
   hydra-evaluator = mkCrate {

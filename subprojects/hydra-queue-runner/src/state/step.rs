@@ -199,7 +199,11 @@ pub struct Step {
     upload_scheduled: AtomicBool,
     pub atomic_state: StepAtomicState,
     state: parking_lot::RwLock<StepState>,
+    /// Machines that built a direct dependency, preferred at dispatch.
+    affinity_machines: parking_lot::Mutex<Vec<uuid::Uuid>>,
 }
+
+const MAX_AFFINITY_MACHINES: usize = 8;
 
 impl PartialEq for Step {
     fn eq(&self, other: &Self) -> bool {
@@ -261,7 +265,23 @@ impl Step {
                 jiff::Timestamp::UNIX_EPOCH,
             ),
             state: parking_lot::RwLock::new(StepState::new()),
+            affinity_machines: parking_lot::Mutex::new(Vec::new()),
         })
+    }
+
+    pub fn add_affinity_machine(&self, machine_id: uuid::Uuid) {
+        let mut hints = self.affinity_machines.lock();
+        if !hints.contains(&machine_id) {
+            if hints.len() >= MAX_AFFINITY_MACHINES {
+                hints.remove(0);
+            }
+            hints.push(machine_id);
+        }
+    }
+
+    #[must_use]
+    pub fn get_affinity_machines(&self) -> Vec<uuid::Uuid> {
+        self.affinity_machines.lock().clone()
     }
 
     #[inline]

@@ -15,6 +15,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 ///
 /// Each instance gets its own data directory and TCP port so tests can
 /// run in parallel without interference.
+///
+/// Durability is turned off (`fsync`/`synchronous_commit`/`full_page_writes`):
+/// the data directory is deleted on `Drop` regardless, so there's nothing
+/// to recover and no reason to pay a disk flush on every commit.
 #[derive(Debug)]
 pub struct TestPg {
     dir: PathBuf,
@@ -64,7 +68,8 @@ impl TestPg {
                     dir.join("log").to_str().unwrap(),
                     "-o",
                     &format!(
-                        "-k {} -p {port} -c listen_addresses=127.0.0.1",
+                        "-k {} -p {port} -c listen_addresses=127.0.0.1 \
+                         -c fsync=off -c synchronous_commit=off -c full_page_writes=off",
                         dir.display()
                     ),
                     "start",

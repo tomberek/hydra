@@ -195,5 +195,8 @@ in
     hydra-builder.foreign = { inherit (nixTools) nix; };
     hydra-ad-hoc = { };
     hydra-ws = { };
+    # What the `hydra-queue-runner` child process it spawns needs; it
+    # inherits this from `hydra-lite`'s own environment.
+    hydra-lite.foreign = { inherit (nixTools) nix; };
   };
 }

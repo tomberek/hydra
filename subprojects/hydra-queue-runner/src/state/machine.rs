@@ -411,7 +411,7 @@ impl Machines {
         let required_features = info
             .as_ref()
             .map_or(&[][..], |i| i.required_features.as_slice());
-        self.get_machine_for_system(&system, required_features, None)
+        self.get_machine_for_system(&system, required_features, None, &[])
             .is_some()
     }
 
@@ -430,11 +430,14 @@ impl Machines {
         }
     }
 
+    /// Prefers a machine in `affinity_machines` when suitable, else the
+    /// least-loaded one.
     pub fn get_machine_for_system(
         &self,
         system: &str,
         required_features: &[String],
         free_fn: Option<MachineFreeFn>,
+        affinity_machines: &[uuid::Uuid],
     ) -> Option<Arc<Machine>> {
         // dup of machines.support_step
         let suitable = |m: &&Arc<Machine>| {
@@ -445,14 +448,23 @@ impl Machines {
                 && m.supports_all_features(required_features)
         };
         let inner = self.inner.read();
-        if system == "builtin" {
-            least_loaded(inner.by_uuid.values().filter(suitable))
+        let candidates: Box<dyn Iterator<Item = &Arc<Machine>> + '_> = if system == "builtin" {
+            Box::new(inner.by_uuid.values())
         } else {
-            inner
-                .by_system
-                .get(system)
-                .and_then(|machines| least_loaded(machines.iter().filter(suitable)))
+            let machines = inner.by_system.get(system)?;
+            Box::new(machines.iter())
+        };
+        let suitable: Vec<&Arc<Machine>> = candidates.filter(suitable).collect();
+        if !affinity_machines.is_empty() {
+            let preferred = suitable
+                .iter()
+                .filter(|m| affinity_machines.contains(&m.id))
+                .copied();
+            if let Some(m) = least_loaded(preferred) {
+                return Some(m);
+            }
         }
+        least_loaded(suitable.into_iter())
     }
 
     #[tracing::instrument(skip(self))]

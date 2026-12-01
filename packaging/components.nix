@@ -54,4 +54,10 @@ self': {
     hydra-ws
     hydra-ad-hoc
     ;
+  hydra-lite = self'.callPackage ../subprojects/hydra-lite/package.nix {
+    inherit version;
+    rustWorkspace = self'.rustWorkspace;
+    inherit nixComponents;
+    inherit (self') nix-eval-jobs hydraPrograms;
+  };
 }

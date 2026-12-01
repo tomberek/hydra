@@ -381,9 +381,13 @@ impl JobConstraint {
         } else {
             [step_features, self.queue_features.as_slice()].concat()
         };
-        if let Some(machine) =
-            machines.get_machine_for_system(&self.system, &merged_features, Some(free_fn))
-        {
+        let affinity_machines = self.job.step.get_affinity_machines();
+        if let Some(machine) = machines.get_machine_for_system(
+            &self.system,
+            &merged_features,
+            Some(free_fn),
+            &affinity_machines,
+        ) {
             Some((machine, self.job))
         } else {
             let drv = self.job.step.get_drv_path();

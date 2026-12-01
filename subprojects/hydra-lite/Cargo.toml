@@ -1,0 +1,32 @@
+[package]
+name                   = "hydra-lite"
+description            = "Ephemeral, CI-managed Hydra: a local queue runner and database for one batch of builds, letting builders join at any time, torn down when the batch is done"
+version.workspace      = true
+edition                = "2024"
+license                = "GPL-3.0"
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "hydra-lite"
+path = "src/main.rs"
+
+[dependencies]
+build-logs                  = { workspace = true }
+clap                        = { workspace = true, features = [ "derive", "env" ] }
+color-eyre.workspace        = true
+fs-err                      = { workspace = true, features = [ "tokio" ] }
+harmonia-store-path.workspace = true
+hydra-tracing               = { workspace = true }
+nix                         = { workspace = true, features = [ "signal" ] }
+reqwest                     = { workspace = true, features = [ "json" ] }
+serde                       = { workspace = true, features = [ "derive" ] }
+serde_json.workspace        = true
+sqlx                        = { workspace = true, features = [ "runtime-tokio", "postgres" ] }
+test-utils.workspace        = true
+thiserror.workspace         = true
+tokio                       = { workspace = true, features = [ "full" ] }
+toml.workspace              = true
+tracing.workspace           = true

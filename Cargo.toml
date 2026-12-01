@@ -4,6 +4,7 @@ members = [
     "subprojects/hydra-builder",
     "subprojects/hydra-ad-hoc",
     "subprojects/hydra-evaluator",
+    "subprojects/hydra-lite",
     "subprojects/hydra-queue-runner",
     "subprojects/hydra-ws",
     "subprojects/crates/*",
