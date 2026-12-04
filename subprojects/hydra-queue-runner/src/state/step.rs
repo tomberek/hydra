@@ -199,11 +199,14 @@ pub struct Step {
     upload_scheduled: AtomicBool,
     pub atomic_state: StepAtomicState,
     state: parking_lot::RwLock<StepState>,
-    /// Machines that built a direct dependency, preferred at dispatch.
-    affinity_machines: parking_lot::Mutex<Vec<uuid::Uuid>>,
+    /// Output paths of finished direct dependencies, for affinity-aware
+    /// dispatch (`Machines::get_machine_for_system`). Recorded separately
+    /// from `deps`, which only tracks *unfinished* deps and is already
+    /// empty by the time this step can dispatch. A set because a dep's
+    /// `make_rdeps_runnable` can rerun for an already-finished step (the
+    /// periodic sweep in `Steps::make_rdeps_runnable`).
+    dep_output_paths: parking_lot::Mutex<HashSet<StorePath>>,
 }
-
-const MAX_AFFINITY_MACHINES: usize = 8;
 
 impl PartialEq for Step {
     fn eq(&self, other: &Self) -> bool {
@@ -265,23 +268,17 @@ impl Step {
                 jiff::Timestamp::UNIX_EPOCH,
             ),
             state: parking_lot::RwLock::new(StepState::new()),
-            affinity_machines: parking_lot::Mutex::new(Vec::new()),
+            dep_output_paths: parking_lot::Mutex::new(HashSet::new()),
         })
     }
 
-    pub fn add_affinity_machine(&self, machine_id: uuid::Uuid) {
-        let mut hints = self.affinity_machines.lock();
-        if !hints.contains(&machine_id) {
-            if hints.len() >= MAX_AFFINITY_MACHINES {
-                hints.remove(0);
-            }
-            hints.push(machine_id);
-        }
+    #[must_use]
+    pub fn dep_output_paths(&self) -> Vec<StorePath> {
+        self.dep_output_paths.lock().iter().cloned().collect()
     }
 
-    #[must_use]
-    pub fn get_affinity_machines(&self) -> Vec<uuid::Uuid> {
-        self.affinity_machines.lock().clone()
+    fn record_dep_output_paths(&self, paths: impl Iterator<Item = StorePath>) {
+        self.dep_output_paths.lock().extend(paths);
     }
 
     #[inline]
@@ -431,6 +428,8 @@ impl Step {
             return;
         }
 
+        let my_output_paths = self.get_output_paths();
+
         let mut state = self.state.write();
         state.rdeps.retain(|rdep| {
             let Some(rdep) = rdep.step.upgrade() else {
@@ -449,6 +448,9 @@ impl Step {
                 if rdep_state.deps.is_empty() && rdep.atomic_state.get_created() {
                     runnable = true;
                 }
+            }
+            if let Some(paths) = &my_output_paths {
+                rdep.record_dep_output_paths(paths.values().flatten().cloned());
             }
 
             if runnable {
@@ -1020,5 +1022,33 @@ mod tests {
         assert!(set.insert(ByPtr(b.clone())));
         assert!(!set.contains(&ByPtr(Step::new(drv("same"), PendingRunnable::default()))));
         assert_eq!(set.len(), 2);
+    }
+
+    #[test]
+    fn make_rdeps_runnable_records_dep_output_paths_once() {
+        let steps = Steps::new();
+        let (consumer, _) = steps.create(&drv("consumer"), None, None);
+        let (dep, _) = steps.create(
+            &drv("dep"),
+            None,
+            Some((&consumer, OutputNameChain::default())),
+        );
+        consumer.add_dep_if_unfinished(dep.clone());
+
+        let out = drv("dep-out");
+        dep.drv_info.store(Some(Arc::new(StepDrvInfo {
+            system: "x86_64-linux".to_owned(),
+            output_paths: BTreeMap::from([(OutputName::default(), Some(out.clone()))]),
+            required_features: Vec::new(),
+            has_ca_floating: false,
+        })));
+
+        dep.set_finished(true);
+        dep.make_rdeps_runnable();
+        assert_eq!(consumer.dep_output_paths(), vec![out.clone()]);
+
+        // A rerun (e.g. the periodic sweep) must not duplicate the path.
+        dep.make_rdeps_runnable();
+        assert_eq!(consumer.dep_output_paths(), vec![out]);
     }
 }

@@ -1,4 +1,5 @@
 use harmonia_store_path::StorePath;
+use std::collections::VecDeque;
 use std::sync::{Arc, atomic::Ordering};
 
 use hashbrown::{HashMap, HashSet};
@@ -292,6 +293,27 @@ fn least_loaded<'a>(machines: impl Iterator<Item = &'a Arc<Machine>>) -> Option<
         .cloned()
 }
 
+fn pick_machine<'a>(
+    candidates: impl Iterator<Item = &'a Arc<Machine>>,
+    dep_paths: &[StorePath],
+) -> Option<Arc<Machine>> {
+    if dep_paths.is_empty() {
+        return least_loaded(candidates);
+    }
+    let scored: Vec<(usize, &Arc<Machine>)> = candidates
+        .map(|m| (m.produced_path_count(dep_paths), m))
+        .collect();
+    // If nothing matched, every score is 0, so this filters to all
+    // candidates and reduces to plain least-loaded.
+    let best_score = scored.iter().map(|&(score, _)| score).max().unwrap_or(0);
+    least_loaded(
+        scored
+            .iter()
+            .filter(|&&(score, _)| score == best_score)
+            .map(|&(_, m)| m),
+    )
+}
+
 impl MachinesInner {
     fn sort(&mut self, sort_fn: MachineSortFn) {
         for machines in self.by_system.values_mut() {
@@ -430,14 +452,14 @@ impl Machines {
         }
     }
 
-    /// Prefers a machine in `affinity_machines` when suitable, else the
-    /// least-loaded one.
+    /// Prefers a machine that already produced the most of `dep_paths`
+    /// when suitable, else the least-loaded one.
     pub fn get_machine_for_system(
         &self,
         system: &str,
         required_features: &[String],
         free_fn: Option<MachineFreeFn>,
-        affinity_machines: &[uuid::Uuid],
+        dep_paths: &[StorePath],
     ) -> Option<Arc<Machine>> {
         // dup of machines.support_step
         let suitable = |m: &&Arc<Machine>| {
@@ -448,23 +470,12 @@ impl Machines {
                 && m.supports_all_features(required_features)
         };
         let inner = self.inner.read();
-        let candidates: Box<dyn Iterator<Item = &Arc<Machine>> + '_> = if system == "builtin" {
-            Box::new(inner.by_uuid.values())
+        if system == "builtin" {
+            pick_machine(inner.by_uuid.values().filter(suitable), dep_paths)
         } else {
             let machines = inner.by_system.get(system)?;
-            Box::new(machines.iter())
-        };
-        let suitable: Vec<&Arc<Machine>> = candidates.filter(suitable).collect();
-        if !affinity_machines.is_empty() {
-            let preferred = suitable
-                .iter()
-                .filter(|m| affinity_machines.contains(&m.id))
-                .copied();
-            if let Some(m) = least_loaded(preferred) {
-                return Some(m);
-            }
+            pick_machine(machines.iter().filter(suitable), dep_paths)
         }
-        least_loaded(suitable.into_iter())
     }
 
     #[tracing::instrument(skip(self))]
@@ -608,7 +619,13 @@ pub struct Machine {
     msg_queue: mpsc::Sender<Message>,
     pub stats: Arc<Stats>,
     pub jobs: Arc<parking_lot::RwLock<Jobs>>,
+    /// Outputs this machine has produced, for affinity-aware dispatch: a
+    /// step whose dependency's output is here is a good candidate to build
+    /// here too, since the data is already local. Bounded; oldest evicted.
+    produced_paths: Arc<parking_lot::Mutex<VecDeque<StorePath>>>,
 }
+
+const MAX_PRODUCED_PATHS: usize = 256;
 
 /// A machine's jobs. `closed` shares the list's lock, so `insert_job` and
 /// `Machine::close` can't interleave.
@@ -696,7 +713,23 @@ impl Machine {
             joined_at: jiff::Timestamp::now(),
             stats: Arc::new(Stats::new()),
             jobs: Arc::new(parking_lot::RwLock::new(Jobs::default())),
+            produced_paths: Arc::new(parking_lot::Mutex::new(VecDeque::new())),
         })
+    }
+
+    pub fn record_produced_paths(&self, paths: impl Iterator<Item = StorePath>) {
+        let mut produced = self.produced_paths.lock();
+        for path in paths {
+            if produced.len() >= MAX_PRODUCED_PATHS {
+                produced.pop_front();
+            }
+            produced.push_back(path);
+        }
+    }
+
+    fn produced_path_count(&self, paths: &[StorePath]) -> usize {
+        let produced = self.produced_paths.lock();
+        paths.iter().filter(|p| produced.contains(p)).count()
     }
 
     #[tracing::instrument(
@@ -996,6 +1029,7 @@ mod tests {
             msg_queue: tx,
             stats: Arc::new(stats),
             jobs: Arc::new(parking_lot::RwLock::new(Jobs::default())),
+            produced_paths: Arc::new(parking_lot::Mutex::new(VecDeque::new())),
         })
     }
 
@@ -1101,5 +1135,26 @@ mod tests {
     fn test_least_loaded_tie_keeps_score_order() {
         let machines = [machine("first", 8, 1), machine("second", 8, 1)];
         assert_eq!(pick(&machines), "first");
+    }
+
+    #[test]
+    fn test_pick_machine_prefers_affinity_over_load() {
+        let busy_with_output = machine("busy-with-output", 8, 1);
+        let idle_without_output = machine("idle-without-output", 8, 0);
+        busy_with_output.record_produced_paths(std::iter::once(drv("shared-output")));
+
+        let machines = [busy_with_output, idle_without_output];
+        let picked = pick_machine(machines.iter(), &[drv("shared-output")]).unwrap();
+        assert_eq!(picked.hostname, "busy-with-output");
+    }
+
+    #[test]
+    fn test_pick_machine_falls_back_to_least_loaded_without_a_match() {
+        let busy = machine("busy", 8, 6);
+        let idle = machine("idle", 8, 0);
+
+        let machines = [busy, idle];
+        let picked = pick_machine(machines.iter(), &[drv("unseen-output")]).unwrap();
+        assert_eq!(picked.hostname, "idle");
     }
 }

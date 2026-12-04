@@ -58,7 +58,12 @@ let
     name: lib.findFirst (w: lib.elem name w.scripts) (throw "no wrapper has `${name}`") wrappers;
   isWrapped = name: lib.any (w: lib.elem name w.scripts) wrappers;
 
-  envFor = hydraPrograms.envFor { localPath = local: "${wrapperOf local}/bin/${local}"; };
+  # Every `local` program is a Perl script in one of `wrappers`, except
+  # `hydra-queue-runner`, which `hydra-lite` spawns as a Rust binary.
+  localPath =
+    local: if local == "hydra-queue-runner" then "${hydra-queue-runner}/bin/hydra-queue-runner" else "${wrapperOf local}/bin/${local}";
+
+  envFor = hydraPrograms.envFor { inherit localPath; };
 
   # What the tests' plugins and `RunCommand` hooks run.
   pluginPath = lib.makeBinPath [ coreutils ];

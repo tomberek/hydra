@@ -1,6 +1,5 @@
-//! Submitting a single `.drv` to the running `hydra-queue-runner` over its
-//! REST API. Shared by direct `.drv` arguments and by [`crate::eval`]'s
-//! incremental, as-discovered submission.
+//! Submits a single `.drv` to the running `hydra-queue-runner` over its
+//! REST API.
 
 use crate::error::Error;
 

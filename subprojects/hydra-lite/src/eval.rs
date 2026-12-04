@@ -1,7 +1,5 @@
 //! Evaluates a flake with `nix-eval-jobs` and submits each job's `.drv` as
 //! soon as it's reported, rather than waiting for the whole evaluation.
-//! Mirrors `hydra-evaluator`'s invocation, trimmed to what a one-shot
-//! submission needs: no jobset inputs, no `meta`, no constituents.
 
 use std::process::Stdio;
 
@@ -10,9 +8,7 @@ use tokio::io::{AsyncBufReadExt as _, BufReader};
 use crate::error::Error;
 use crate::submit;
 
-/// One job, as `nix-eval-jobs` reports it. Deliberately loose, like
-/// `hydra-evaluator`'s own `Job`: an unknown field is not our business to
-/// reject.
+/// One job, as `nix-eval-jobs` reports it.
 #[derive(Debug, serde::Deserialize)]
 struct Job {
     #[serde(default)]
@@ -22,13 +18,10 @@ struct Job {
     drv_path: Option<String>,
 }
 
-fn select_expr() -> &'static str {
-    "flake: flake.outputs.hydraJobs or flake.outputs.checks or (throw \"flake does not provide any Hydra jobs or checks\")"
-}
+const SELECT_EXPR: &str = "flake: flake.outputs.hydraJobs or flake.outputs.checks or (throw \"flake does not provide any Hydra jobs or checks\")";
 
-/// Returns the number of jobs successfully submitted.
 pub(crate) async fn stream_submit(
-    nix_eval_jobs_bin: &std::path::Path,
+    nix_eval_jobs_bin: &crate::programs::NixEvalJobsBin,
     flake: &str,
     gc_roots_dir: &std::path::Path,
     client: &reqwest::Client,
@@ -43,7 +36,7 @@ pub(crate) async fn stream_submit(
             "--flake",
             flake,
             "--select",
-            select_expr(),
+            SELECT_EXPR,
         ])
         .arg("--gc-roots-dir")
         .arg(gc_roots_dir)

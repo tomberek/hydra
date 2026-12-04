@@ -138,6 +138,9 @@ in
     )
     // entry.env or { };
 
+  # An env attrset (e.g. from `envFor`) as `makeWrapper --set` arguments.
+  toSetArgs = env: lib.concatLists (lib.mapAttrsToList (name: value: [ "--set" name value ]) env);
+
   programs = {
     # Perl, which the wrappers wrap.
     hydra-backfill-ids = webApp;
@@ -195,8 +198,15 @@ in
     hydra-builder.foreign = { inherit (nixTools) nix; };
     hydra-ad-hoc = { };
     hydra-ws = { };
-    # What the `hydra-queue-runner` child process it spawns needs; it
-    # inherits this from `hydra-lite`'s own environment.
-    hydra-lite.foreign = { inherit (nixTools) nix; };
+    hydra-lite = {
+      # `hydra-queue-runner` is the child process it spawns; `nix` is what
+      # that child process needs in turn, inherited from `hydra-lite`'s own
+      # environment.
+      local = [ "hydra-queue-runner" ];
+      foreign = {
+        inherit (nixTools) nix;
+        inherit nix-eval-jobs;
+      };
+    };
   };
 }

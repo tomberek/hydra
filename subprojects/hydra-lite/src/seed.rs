@@ -1,7 +1,6 @@
 //! `PUT /build` needs a `jobset_id`, a foreign key chain through
 //! `Jobsets.project` -> `Projects.name` -> `Projects.owner` ->
-//! `Users.userName`. No `db` crate helper inserts these, so this is plain
-//! idempotent SQL run once at startup.
+//! `Users.userName`. Plain idempotent SQL run once at startup.
 
 const USER_NAME: &str = "hydra-lite";
 const PROJECT_NAME: &str = "hydra-lite";
@@ -55,8 +54,7 @@ pub(crate) struct BuildResult {
     pub(crate) succeeded: bool,
 }
 
-/// Read directly from `Builds.buildStatus`: finished builds are dropped
-/// from the queue runner's in-memory/REST-visible state.
+/// Finished builds are gone from the REST API, so read `Builds` directly.
 pub(crate) async fn final_results(
     pool: &sqlx::PgPool,
     jobset_id: i32,

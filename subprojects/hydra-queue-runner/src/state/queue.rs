@@ -381,12 +381,12 @@ impl JobConstraint {
         } else {
             [step_features, self.queue_features.as_slice()].concat()
         };
-        let affinity_machines = self.job.step.get_affinity_machines();
+        let dep_paths = self.job.step.dep_output_paths();
         if let Some(machine) = machines.get_machine_for_system(
             &self.system,
             &merged_features,
             Some(free_fn),
-            &affinity_machines,
+            &dep_paths,
         ) {
             Some((machine, self.job))
         } else {

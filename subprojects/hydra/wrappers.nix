@@ -53,13 +53,7 @@ let
           "HYDRA_HOME"
           "${hydra-perl}/libexec/hydra"
         ]
-        ++ lib.concatLists (
-          lib.mapAttrsToList (name: value: [
-            "--set"
-            name
-            value
-          ]) (envOf script)
-        )
+        ++ hydraPrograms.toSetArgs (envOf script)
         ++ extraWrapperArgs;
     in
     stdenv.mkDerivation {

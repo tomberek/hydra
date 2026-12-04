@@ -1,11 +1,9 @@
 //! Polls `GET /status/machines` to print machine join/leave and job
 //! start/finish lines, a periodic heartbeat, and to stream each building
-//! step's log via the shared `build-logs` crate. Parsed loosely via
-//! [`serde_json::Value`] rather than a DTO, since this is best-effort
-//! decoration.
+//! step's log via the shared `build-logs` crate.
 //!
-//! A job only gets a line and a log-stream attempt once it has survived
-//! one full poll cycle, since a bootstrap chain can have thousands of
+//! A job only gets a line and a log-stream attempt once seen on two
+//! consecutive polls, since a bootstrap chain can have thousands of
 //! sub-millisecond derivations.
 
 use std::collections::{HashMap, HashSet};
@@ -21,7 +19,6 @@ use crate::error::Error;
 #[derive(Debug)]
 pub(crate) struct Progress {
     known_machines: HashSet<String>,
-    /// Seen last poll but not yet seen twice in a row.
     pending_jobs: HashMap<String, HashSet<String>>,
     confirmed_jobs: HashMap<String, HashSet<String>>,
     last_heartbeat: tokio::time::Instant,
@@ -32,8 +29,7 @@ pub(crate) struct Progress {
 }
 
 impl Progress {
-    /// `log_dir` is the queue runner's `hydraDataDir/build-logs`; `None`
-    /// disables log streaming.
+    /// `None` disables log streaming.
     pub(crate) fn new(heartbeat_interval: Duration, log_dir: Option<PathBuf>) -> Self {
         Self {
             known_machines: HashSet::new(),
@@ -88,23 +84,14 @@ impl Progress {
 
                 let stopped: Vec<String> = confirmed.difference(&jobs).cloned().collect();
                 let promoted: Vec<String> = pending.intersection(&jobs).cloned().collect();
-                let newly_seen: Vec<String> = jobs
-                    .iter()
-                    .filter(|j| !pending.contains(*j) && !confirmed.contains(*j))
-                    .cloned()
-                    .collect();
 
                 for job in &stopped {
                     confirmed.remove(job);
                 }
                 for job in &promoted {
-                    pending.remove(job);
                     confirmed.insert(job.clone());
                 }
-                pending.retain(|j| jobs.contains(j));
-                for job in newly_seen {
-                    pending.insert(job);
-                }
+                *pending = jobs.difference(confirmed).cloned().collect();
 
                 (stopped, promoted)
             };

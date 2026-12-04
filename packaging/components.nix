@@ -58,6 +58,6 @@ self': {
     inherit version;
     rustWorkspace = self'.rustWorkspace;
     inherit nixComponents;
-    inherit (self') nix-eval-jobs hydraPrograms;
+    inherit (self') hydraPrograms;
   };
 }

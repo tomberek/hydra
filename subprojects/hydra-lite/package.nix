@@ -1,9 +1,9 @@
-# `hydra-lite`, wrapped with everything it and the `hydra-queue-runner`
-# child process it spawns need on `PATH`, so it runs standalone outside
-# NixOS: `postgresql` for `test-utils`'s ephemeral Postgres, `nix`/
-# `nix-eval-jobs`/`hydra-builder` for its own defaults and printed hints.
-# `HYDRA_PROGRAM_NIX` comes from `hydraPrograms`, same as
-# `hydra-queue-runner`'s own wiring, so both agree on where `nix` is.
+# `hydra-lite`, wrapped so it runs standalone outside NixOS. `nix`,
+# `nix-eval-jobs`, and the `hydra-queue-runner` it spawns are all found the
+# same way every other Hydra program finds its own programs: through
+# `hydraPrograms` (`packaging/programs.nix`), not `PATH`. `postgresql` (for
+# `test-utils`'s ephemeral Postgres) and `hydra-builder` (so an operator can
+# join the batch from the same shell) are the only things still on `PATH`.
 {
   lib,
   stdenv,
@@ -13,18 +13,14 @@
   rustWorkspace,
   hydraPrograms,
   nixComponents,
-  nix-eval-jobs,
   postgresql_17,
   coreutils,
 }:
 
 let
-  envArgs = lib.concatLists (
-    lib.mapAttrsToList (name: value: [
-      "--set"
-      name
-      value
-    ]) (hydraPrograms.envFor { } hydraPrograms.programs.hydra-lite)
+  envArgs = hydraPrograms.toSetArgs (
+    hydraPrograms.envFor { localPath = name: "${rustWorkspace.${name}}/bin/${name}"; }
+      hydraPrograms.programs.hydra-lite
   );
 in
 stdenv.mkDerivation {
@@ -53,8 +49,6 @@ stdenv.mkDerivation {
         (lib.makeBinPath [
           postgresql_17
           nixComponents.nix-cli
-          nix-eval-jobs
-          rustWorkspace.hydra-queue-runner
           rustWorkspace.hydra-builder
           # TestPg execs `id -un`, and initdb itself needs a few coreutils.
           coreutils

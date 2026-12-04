@@ -2202,11 +2202,8 @@ impl State {
                 dependent_step.add_dep_if_unfinished(new_step);
             }
         }
-        for rdep in item.step_info.step.clone_rdeps() {
-            if let Some(rdep) = rdep.step.upgrade() {
-                rdep.add_affinity_machine(machine_id);
-            }
-        }
+        item.machine
+            .record_produced_paths(output.outputs.values().cloned());
         item.step_info.step.make_rdeps_runnable();
 
         // always trigger dispatch, as we now might have a free machine again

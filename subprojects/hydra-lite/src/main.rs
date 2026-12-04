@@ -1,5 +1,6 @@
 mod error;
 mod eval;
+mod programs;
 mod progress;
 mod seed;
 mod submit;
@@ -10,6 +11,8 @@ use std::time::Duration;
 
 use clap::Parser;
 use error::Error;
+use futures_util::StreamExt as _;
+use hydra_programs::Program as _;
 
 #[derive(Parser, Debug)]
 #[clap(author, version, about)]
@@ -26,14 +29,6 @@ struct Cli {
     /// discovered, so builders can start before evaluation finishes
     #[clap(long)]
     eval: Option<String>,
-
-    /// Path to the `hydra-queue-runner` binary
-    #[clap(long, env = "HYDRA_LITE_QUEUE_RUNNER_BIN", default_value = "hydra-queue-runner")]
-    queue_runner_bin: PathBuf,
-
-    /// Path to the `nix-eval-jobs` binary, used when `--eval` is given
-    #[clap(long, env = "HYDRA_LITE_NIX_EVAL_JOBS_BIN", default_value = "nix-eval-jobs")]
-    nix_eval_jobs_bin: PathBuf,
 
     /// How often to poll for queue drain, in milliseconds
     #[clap(long, default_value_t = 500)]
@@ -104,31 +99,6 @@ struct QueueRunnerToml {
     roots_dir: String,
 }
 
-/// Removed on drop, even if dropped early by a cancelled `tokio::select!` branch.
-#[derive(Debug)]
-struct WorkDir(PathBuf);
-
-impl WorkDir {
-    fn create(path: PathBuf) -> Result<Self, Error> {
-        fs_err::create_dir_all(&path)?;
-        Ok(Self(path))
-    }
-}
-
-impl std::ops::Deref for WorkDir {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for WorkDir {
-    fn drop(&mut self) {
-        let _ = fs_err::remove_dir_all(&self.0);
-    }
-}
-
 async fn wait_ready(
     client: &reqwest::Client,
     rest_addr: SocketAddr,
@@ -180,8 +150,6 @@ async fn wait_drained(
     }
 }
 
-/// So an interrupted run drops `WorkDir`/`TestPg` instead of the OS
-/// killing the process with no unwind.
 struct Signals {
     sigint: tokio::signal::unix::Signal,
     sigterm: tokio::signal::unix::Signal,
@@ -204,8 +172,6 @@ impl Signals {
     }
 }
 
-/// Only reached on the happy path; `kill_on_drop` is the safety net for
-/// every other exit.
 async fn terminate(child: &mut tokio::process::Child) {
     if let Some(id) = child.id() {
         let pid = nix::unistd::Pid::from_raw(i32::try_from(id).unwrap_or(i32::MAX));
@@ -247,8 +213,7 @@ fn write_queue_runner_config(work_dir: &Path, db_url: String) -> Result<PathBuf,
     Ok(config_path)
 }
 
-/// `hydra-queue-runner` reads `LOGNAME` unconditionally at startup even
-/// though we always set `rootsDir` ourselves.
+/// `hydra-queue-runner` requires `LOGNAME` even when it's otherwise unused.
 fn logname() -> Result<String, Error> {
     if let Ok(v) = std::env::var("LOGNAME").or_else(|_| std::env::var("USER")) {
         return Ok(v);
@@ -261,12 +226,13 @@ fn logname() -> Result<String, Error> {
 
 fn spawn_queue_runner(
     cli: &Cli,
+    queue_runner_bin: &programs::QueueRunnerBin,
     grpc_addr: SocketAddr,
     rest_addr: SocketAddr,
     config_path: &Path,
     work_dir: &Path,
 ) -> Result<tokio::process::Child, Error> {
-    let mut command = tokio::process::Command::new(&cli.queue_runner_bin);
+    let mut command = tokio::process::Command::new(queue_runner_bin);
     command
         .arg("--grpc-bind")
         .arg(grpc_addr.to_string())
@@ -275,7 +241,6 @@ fn spawn_queue_runner(
         .arg("--config-path")
         .arg(config_path)
         .env("LOGNAME", logname()?)
-        // Matches nixos-modules/queue-runner-module.nix.
         .env("NIX_REMOTE", "daemon")
         .kill_on_drop(true);
     if !cli.verbose {
@@ -296,26 +261,39 @@ async fn submit_all(
     rest_addr: SocketAddr,
     jobset_id: i32,
 ) -> Result<usize, Error> {
+    const SUBMIT_CONCURRENCY: usize = 16;
+
+    let basenames: Vec<&str> = drvs
+        .iter()
+        .filter_map(|drv| {
+            let Some(drv_str) = drv.to_str() else {
+                tracing::warn!(?drv, "skipping non-UTF-8 .drv path");
+                return None;
+            };
+            let Some(basename) = submit::basename(drv_str) else {
+                tracing::warn!(?drv, "skipping .drv path with no file name");
+                return None;
+            };
+            Some(basename)
+        })
+        .collect();
+
     let mut submitted = 0usize;
-    for drv in drvs {
-        let Some(drv_str) = drv.to_str() else {
-            tracing::warn!(?drv, "skipping non-UTF-8 .drv path");
-            continue;
-        };
-        let Some(basename) = submit::basename(drv_str) else {
-            tracing::warn!(?drv, "skipping .drv path with no file name");
-            continue;
-        };
-        submit::submit_one(client, rest_addr, jobset_id, basename).await?;
+    let mut submissions = futures_util::stream::iter(basenames)
+        .map(|basename| submit::submit_one(client, rest_addr, jobset_id, basename))
+        .buffer_unordered(SUBMIT_CONCURRENCY);
+    while let Some(result) = submissions.next().await {
+        result?;
         submitted += 1;
     }
 
     if let Some(flake) = &cli.eval {
+        let nix_eval_jobs_bin = programs::NixEvalJobsBin::locate()?;
         tracing::info!(flake, "evaluating with nix-eval-jobs");
         let eval_gc_roots_dir = work_dir.join("eval-gcroots");
         fs_err::create_dir_all(&eval_gc_roots_dir)?;
         submitted += eval::stream_submit(
-            &cli.nix_eval_jobs_bin,
+            &nix_eval_jobs_bin,
             flake,
             &eval_gc_roots_dir,
             client,
@@ -350,6 +328,8 @@ fn print_join_hint(cli: &Cli, grpc_addr: SocketAddr) {
 }
 
 async fn run_inner(cli: &Cli, drvs: &[PathBuf]) -> Result<bool, Error> {
+    let queue_runner_bin = programs::QueueRunnerBin::locate()?;
+
     tracing::info!("starting ephemeral postgres");
     let (pg, pool) = test_utils::TestPg::new().await;
     let jobset_id = seed::ensure_jobset(&pool).await?;
@@ -357,11 +337,18 @@ async fn run_inner(cli: &Cli, drvs: &[PathBuf]) -> Result<bool, Error> {
     let grpc_addr = grpc_bind_addr(cli)?;
     let rest_addr = free_tcp_addr(std::net::Ipv4Addr::LOCALHOST.into())?;
 
-    let work_dir = WorkDir::create(std::env::temp_dir().join(format!("hydra-lite-{}", std::process::id())))?;
-    let config_path = write_queue_runner_config(&work_dir, pg.url())?;
+    let work_dir = tempfile::Builder::new().prefix("hydra-lite-").tempdir()?;
+    let config_path = write_queue_runner_config(work_dir.path(), pg.url())?;
 
     tracing::info!(%grpc_addr, %rest_addr, "starting hydra-queue-runner");
-    let mut child = spawn_queue_runner(cli, grpc_addr, rest_addr, &config_path, &work_dir)?;
+    let mut child = spawn_queue_runner(
+        cli,
+        &queue_runner_bin,
+        grpc_addr,
+        rest_addr,
+        &config_path,
+        work_dir.path(),
+    )?;
 
     let client = reqwest::Client::new();
     wait_ready(
@@ -376,10 +363,10 @@ async fn run_inner(cli: &Cli, drvs: &[PathBuf]) -> Result<bool, Error> {
     println!("HYDRA_LITE_REST={rest_addr}");
     print_join_hint(cli, grpc_addr);
 
-    let submitted = submit_all(cli, drvs, &work_dir, &client, rest_addr, jobset_id).await?;
+    let submitted = submit_all(cli, drvs, work_dir.path(), &client, rest_addr, jobset_id).await?;
     tracing::info!(submitted, "builds submitted, waiting for the queue to drain");
 
-    let log_dir = (!cli.no_log_stream).then(|| work_dir.join("build-logs"));
+    let log_dir = (!cli.no_log_stream).then(|| work_dir.path().join("build-logs"));
     let mut progress = progress::Progress::new(Duration::from_secs(cli.heartbeat_interval_secs), log_dir);
     wait_drained(
         &pool,

@@ -8,13 +8,18 @@ batch finishes, the tool removes the database and stops the queue runner.
 
 ## Requirements
 
-`hydra-lite` needs these programs, either on its `PATH` or at the paths
-its flags give:
+`hydra-lite` finds `hydra-queue-runner`, `nix-eval-jobs`, and `nix` the
+same way every Hydra program finds another: through an environment
+variable named `HYDRA_PROGRAM_<NAME>`. The package built with Nix sets
+these for you.
 
-- `hydra-queue-runner`
-- `postgresql` (`initdb`, `pg_ctl`, `createdb`)
-- `nix-eval-jobs` (needed only with `--eval`)
-- `nix`, through the `HYDRA_PROGRAM_NIX` environment variable
+- `HYDRA_PROGRAM_HYDRA_QUEUE_RUNNER`: the path to `hydra-queue-runner`.
+- `HYDRA_PROGRAM_NIX_EVAL_JOBS`: the path to `nix-eval-jobs`. If you do
+  not pass `--eval`, you can leave this one unset.
+- `HYDRA_PROGRAM_NIX`: the path to `nix`.
+
+`hydra-lite` also needs `postgresql` (`initdb`, `pg_ctl`, `createdb`) on
+its `PATH`.
 
 The Nix daemon must run on the machine. `hydra-lite` sets
 `NIX_REMOTE=daemon` for the queue runner it starts.
@@ -76,10 +81,6 @@ does not change the bind address on its own. Combine `PORT` with
 
 - `--drv-file <path>`: a file with one `.drv` path per line.
 - `--eval <flake-ref>`: a flake reference to evaluate with `nix-eval-jobs`.
-- `--queue-runner-bin <path>`: the path to the `hydra-queue-runner` binary.
-  The `HYDRA_LITE_QUEUE_RUNNER_BIN` environment variable sets the default.
-- `--nix-eval-jobs-bin <path>`: the path to the `nix-eval-jobs` binary.
-  The `HYDRA_LITE_NIX_EVAL_JOBS_BIN` environment variable sets the default.
 - `--poll-interval-ms <n>`: how often the tool polls for queue drain, in
   milliseconds. The default is 500.
 - `--ready-timeout-secs <n>`: how long the tool waits for the queue

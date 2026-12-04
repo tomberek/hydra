@@ -18,13 +18,16 @@ build-logs                  = { workspace = true }
 clap                        = { workspace = true, features = [ "derive", "env" ] }
 color-eyre.workspace        = true
 fs-err                      = { workspace = true, features = [ "tokio" ] }
+futures-util.workspace      = true
 harmonia-store-path.workspace = true
+hydra-programs.workspace     = true
 hydra-tracing               = { workspace = true }
 nix                         = { workspace = true, features = [ "signal" ] }
 reqwest                     = { workspace = true, features = [ "json" ] }
 serde                       = { workspace = true, features = [ "derive" ] }
 serde_json.workspace        = true
 sqlx                        = { workspace = true, features = [ "runtime-tokio", "postgres" ] }
+tempfile                    = "3.23.0"
 test-utils.workspace        = true
 thiserror.workspace         = true
 tokio                       = { workspace = true, features = [ "full" ] }
